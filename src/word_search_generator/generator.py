@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .normalization import is_valid_grid_text
 from .parser import Topic, normalize
+from .vocabulary import validate_unique_vocabulary
 
 DIRECTIONS = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1))
 
@@ -71,6 +72,8 @@ def generate(
             "Topic must contain 15 or 20 distinct "
             f"{'A-Z' if alphabet == 'ascii' else 'Latin Unicode'} words fitting the grid"
         )
+    if alphabet == "latin-unicode":
+        validate_unique_vocabulary(words)
     rng = random.Random(seed)
     for _ in range(attempts):
         board = [[None for _ in range(size)] for _ in range(size)]

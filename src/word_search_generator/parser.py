@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .models import WordEntry
 from .normalization import SEPARATORS, is_latin_letter, to_grid_text
+from .vocabulary import validate_unique_vocabulary
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,11 @@ def parse_input(
         )
         if len(set(normalized)) != len(normalized):
             raise ValueError(f"Duplicate words in topic '{current_name}'")
+        if alphabet == "latin-unicode":
+            try:
+                validate_unique_vocabulary(normalized)
+            except ValueError as exc:
+                raise ValueError(f"Topic '{current_name}': {exc}") from exc
         topics.append(Topic(current_name, tuple(current_words), tuple(current_entries)))
 
     for line_no, raw in enumerate(lines, 1):
