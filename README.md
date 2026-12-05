@@ -2,7 +2,7 @@
 ![Database](https://img.shields.io/badge/Database-SQLite-003B57?logo=sqlite&logoColor=white)
 ![PDF](https://img.shields.io/badge/PDF-ReportLab-CC0000)
 [![CI](https://img.shields.io/github/actions/workflow/status/SKR-35/Word-Search-Puzzle-Generator/ci.yml?branch=master&label=CI&logo=githubactions&logoColor=white)](https://github.com/SKR-35/Word-Search-Puzzle-Generator/actions/workflows/ci.yml)
-  
+
 
 # Word Search Puzzle Generator
 
@@ -16,6 +16,7 @@ A Python command-line tool for creating word search grids, evaluating placement 
 - **Configurable square grids:** 15 × 15, 20 × 20 (default) or 25 × 25.
 - **Multiple topics per input:** one puzzle per topic, with a configurable word count (15 by default; 20 also supported).
 - **Fault-tolerant batch generation:** skip topics that fail generation or quality checks, continue processing remaining topics and report failures in a final batch summary.
+- **Multilingual support:** opt-in Latin Unicode alphabets with native characters and optional language labels.
 - **Deterministic generation:** a seed makes candidate generation reproducible.
 - **Quality-gated selection:** evaluate multiple candidates and reject results below a configurable threshold.
 - **Placement diagnostics:** spatial entropy, direction diversity, spatial coverage, intersection quality and placement balance.
@@ -98,7 +99,38 @@ SUBJECTIVITY
 RESPONSIBILITY
 ```
 
-Blank lines and `#` comments are supported. The generator uses the English alphabet (`A–Z`); words are normalized for placement while their original input forms are retained for display and storage. Input is validated before generation.
+Blank lines and `#` comments are supported. The default mode uses the English alphabet (`A–Z`). Spaces and hyphens are removed for placement while word labels are retained for display and storage. Input is validated before generation.
+
+### Multilingual puzzles
+
+Use `--alphabet latin-unicode` to enable Latin-script Unicode words. Each word may include an optional language label in parentheses. For example, save the following independent sample as `multilingual.txt`:
+
+```text
+topic: Sample vocabulary
+BÜCHER (German)
+PŁOT (Polish)
+ÉTOILE (French)
+ÑANDÚ (Spanish)
+JARDIM (Portuguese)
+KÖPRÜ (Turkish)
+VÄDER (Swedish)
+HŮLKA (Czech)
+MĖLYNAS (Lithuanian)
+LJÓS (Icelandic)
+FJÄRIL (Swedish)
+PAPĪRS (Latvian)
+PAG-ASA (Tagalog)
+CẦU VỒNG (Vietnamese)
+CÂNTEC (Romanian)
+```
+
+```powershell
+uv run word-search multilingual.txt --alphabet latin-unicode --db data/multilingual.db --pdf-dir output/multilingual --unicode-font "C:\Windows\Fonts\arial.ttf"
+```
+
+Replace the font path with a compatible TrueType font installed on your system. Unicode PDF export requires a database and a font covering all required characters. Preview-only generation does not require a font.
+
+Unicode mode applies NFC normalization and removes internal spaces, hyphens and straight or curly apostrophes from grid words. Display labels retain their spelling and punctuation. Normalized words must contain at least three letters and fit the grid. Duplicate words, palindromes and forward or reverse substring conflicts are rejected before generation. Non-Latin scripts and combining sequences that cannot be represented as individual Latin letters after NFC normalization are not supported.
 
 ## Command-line options
 
@@ -112,6 +144,8 @@ Blank lines and `#` comments are supported. The generator uses the English alpha
 | `--candidates` | Number of candidate boards to evaluate | `100` |
 | `--db` | SQLite database path; enables persistence | Preview only |
 | `--pdf-dir` | Directory for puzzle and solution PDFs; requires `--db` | Disabled |
+| `--alphabet` | `ascii` or `latin-unicode` | `ascii` |
+| `--unicode-font` | TrueType font path required for Unicode PDF export | None |
 
 Example using a smaller grid:
 
@@ -143,6 +177,8 @@ The generator selects the highest-scoring valid candidate from its search and ap
 
 SQLite stores the generated grid and enough metadata to recover its solution without regenerating it: topic, original words, placements and directions, quality components, instructions and difficulty information. Duplicate detection helps prevent identical puzzles from being stored repeatedly.
 
+Schema version 2 adds alphabet and word metadata to existing databases without replacing saved puzzles. Back up existing databases before opening them with the updated application. Older application versions may not support the migrated schema.
+
 PDF export produces:
 
 - **Puzzle pages:** one grid per US Letter (8.5 × 11 in) page, with topic, instructions and a word list.
@@ -159,5 +195,7 @@ uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+Unicode PDF tests require a compatible TrueType font. Set `WORD_SEARCH_TEST_FONT` to its path before running pytest to include font-dependent tests.
 
 The implementation separates parsing, puzzle generation, quality evaluation, database persistence and PDF rendering into focused modules under `src/word_search_generator/`.
