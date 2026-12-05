@@ -11,10 +11,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .generator import Placement, Puzzle, occurrences
+from .models import WordEntry
+from .normalization import to_grid_text
 from .parser import Topic, normalize
 from .quality import QualityReport, evaluate
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def instructions_for(topic: str, count: int = 15) -> str:
@@ -53,6 +55,9 @@ def connect(path: str | Path) -> Iterator[sqlite3.Connection]:
 
 
 def _initialize(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (0, 1, SCHEMA_VERSION):
+        raise RuntimeError(f"Unsupported database schema version: {version}")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS puzzles (
@@ -95,21 +100,52 @@ def _initialize(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_puzzles_topic ON puzzles(topic);
         """
     )
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, SCHEMA_VERSION):
-        raise RuntimeError(f"Unsupported database schema version: {version}")
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    conn.commit()
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(puzzles)")}
+        if "alphabet" not in columns:
+            conn.execute(
+                "ALTER TABLE puzzles ADD COLUMN alphabet TEXT NOT NULL DEFAULT 'ascii'"
+            )
+        if "entries_json" not in columns:
+            conn.execute(
+                "ALTER TABLE puzzles ADD COLUMN entries_json TEXT NOT NULL DEFAULT '[]'"
+            )
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _entries(topic: Topic, alphabet: str) -> tuple[WordEntry, ...]:
+    if alphabet not in {"ascii", "latin-unicode"}:
+        raise ValueError("Unsupported alphabet")
+    if alphabet == "ascii":
+        if topic.entries:
+            raise ValueError("Multilingual entries require latin-unicode alphabet")
+        return ()
+    entries = topic.entries or tuple(WordEntry(w, w) for w in topic.words)
+    if tuple(e.grid_text for e in entries) != topic.words or any(
+        to_grid_text(e.display_text, e.language) != e.grid_text for e in entries
+    ):
+        raise ValueError("Word entries do not match topic input")
+    return entries
 
 
 def _validate(
-    puzzle: Puzzle, topic: Topic, report: QualityReport, min_quality: float
+    puzzle: Puzzle,
+    topic: Topic,
+    report: QualityReport,
+    min_quality: float,
+    alphabet: str,
 ) -> None:
     if not 0 <= min_quality <= 100:
         raise ValueError("Invalid minimum quality")
     if puzzle.topic != topic.name or len(puzzle.placements) != len(topic.words):
         raise ValueError("Puzzle and topic do not match")
-    normalized = [normalize(word) for word in topic.words]
+    _entries(topic, alphabet)
+    normalized = (
+        list(topic.words)
+        if alphabet == "latin-unicode"
+        else [normalize(word) for word in topic.words]
+    )
     if sorted(normalized) != sorted(p.word for p in puzzle.placements):
         raise ValueError("Puzzle words differ from topic input")
     if any(len(occurrences(puzzle.grid, word)) != 1 for word in normalized):
@@ -126,14 +162,21 @@ def save_many(
     items: list[tuple[Topic, Puzzle, QualityReport]],
     *,
     min_quality: float = 80,
+    alphabet: str = "ascii",
 ) -> list[tuple[int, bool]]:
     """Atomically insert puzzles; return (id, newly_inserted) for each input."""
     for topic, puzzle, report in items:
-        _validate(puzzle, topic, report, min_quality)
+        _validate(puzzle, topic, report, min_quality, alphabet)
     result: list[tuple[int, bool]] = []
     with conn:
         for topic, puzzle, report in items:
             digest = puzzle_hash(puzzle)
+            entries = _entries(topic, alphabet)
+            entries_json = json.dumps([asdict(e) for e in entries], ensure_ascii=False)
+            if alphabet == "latin-unicode":
+                digest = hashlib.sha256(
+                    json.dumps([digest, alphabet, entries_json]).encode("utf-8")
+                ).hexdigest()
             existing = conn.execute(
                 "SELECT id FROM puzzles WHERE puzzle_hash = ?", (digest,)
             ).fetchone()
@@ -143,8 +186,8 @@ def save_many(
             cursor = conn.execute(
                 """INSERT INTO puzzles
                 (puzzle_hash, topic, grid_size, grid_json, topic_words_json, instructions, seed,
-                 quality_score, difficulty, difficulty_category)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 quality_score, difficulty, difficulty_category, alphabet, entries_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     digest,
                     puzzle.topic,
@@ -156,10 +199,16 @@ def save_many(
                     report.score,
                     report.difficulty,
                     report.difficulty_category,
+                    alphabet,
+                    entries_json,
                 ),
             )
             puzzle_id = cursor.lastrowid
-            original = {normalize(word): word for word in topic.words}
+            original = (
+                {e.grid_text: e.display_text for e in entries}
+                if entries
+                else {normalize(word): word for word in topic.words}
+            )
             for index, p in enumerate(puzzle.placements):
                 end_row = p.row + (len(p.word) - 1) * p.dr
                 end_col = p.col + (len(p.word) - 1) * p.dc
@@ -205,19 +254,32 @@ def load_puzzle(
 ) -> tuple[Puzzle, Topic, QualityReport]:
     row = conn.execute(
         """SELECT topic, grid_json, topic_words_json, seed, quality_score, difficulty,
-                  difficulty_category FROM puzzles WHERE id = ?""",
+                  difficulty_category, entries_json FROM puzzles WHERE id = ?""",
         (puzzle_id,),
     ).fetchone()
     if row is None:
         raise KeyError(f"Puzzle {puzzle_id} not found")
-    topic_name, grid_json, topic_words_json, seed, score, difficulty, category = row
+    (
+        topic_name,
+        grid_json,
+        topic_words_json,
+        seed,
+        score,
+        difficulty,
+        category,
+        entries_json,
+    ) = row
     word_rows = conn.execute(
         """SELECT original_word, normalized_word, start_row, start_col, dr, dc
            FROM words WHERE puzzle_id = ? ORDER BY position""",
         (puzzle_id,),
     ).fetchall()
     placements = tuple(Placement(w, r, c, dr, dc) for _, w, r, c, dr, dc in word_rows)
-    topic = Topic(topic_name, tuple(json.loads(topic_words_json)))
+    topic = Topic(
+        topic_name,
+        tuple(json.loads(topic_words_json)),
+        tuple(WordEntry(**entry) for entry in json.loads(entries_json)),
+    )
     metrics = conn.execute(
         """SELECT spatial_entropy, direction_diversity, spatial_coverage,
                   intersection_quality, placement_balance, metric_version

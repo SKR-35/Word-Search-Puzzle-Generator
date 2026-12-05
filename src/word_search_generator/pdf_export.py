@@ -6,7 +6,30 @@ from pathlib import Path
 
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import letter
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
+
+
+def _unicode_font(path: str | Path, texts: list[str]) -> str:
+    font = TTFont("WordSearchUnicode", str(path))
+    missing = sorted(
+        {ch for text in texts for ch in text if ord(ch) not in font.face.charToGlyph}
+    )
+    if missing:
+        raise ValueError(f"Unicode font lacks glyphs: {missing!r}")
+    pdfmetrics.registerFont(font)
+    return font.fontName
+
+
+def _labels(topic) -> list[str]:
+    if topic.entries:
+        return [
+            f"{e.display_text} ({e.language})" if e.language else e.display_text
+            for e in topic.entries
+        ]
+    return [word.upper() for word in topic.words]
+
 
 PAGE_W, PAGE_H = letter
 
@@ -18,13 +41,19 @@ LIGHT = HexColor("#E8EFF3")
 
 
 def _fit_title(
-    c: canvas.Canvas, title: str, x: float, y: float, max_width: float, size: float
+    c: canvas.Canvas,
+    title: str,
+    x: float,
+    y: float,
+    max_width: float,
+    size: float,
+    font: str = "Helvetica-Bold",
 ) -> None:
-    while size > 10 and c.stringWidth(title, "Helvetica-Bold", size) > max_width:
+    while size > 10 and c.stringWidth(title, font, size) > max_width:
         size -= 0.5
-    if c.stringWidth(title, "Helvetica-Bold", size) > max_width:
+    if c.stringWidth(title, font, size) > max_width:
         raise ValueError("Topic title is too long for the page")
-    c.setFont("Helvetica-Bold", size)
+    c.setFont(font, size)
     c.setFillColor(TEXT)
     c.drawCentredString(x, y, title)
 
@@ -37,6 +66,7 @@ def _grid(
     top: float,
     width: float,
     answer: bool = False,
+    font: str | None = None,
 ) -> None:
     n = len(puzzle.grid)
     if any(len(row) != n for row in puzzle.grid):
@@ -63,7 +93,7 @@ def _grid(
         c.restoreState()
     c.setFillColor(TEXT)
     font_size = min(step * 0.64, 15 if not answer else 8)
-    c.setFont("Courier-Bold" if not answer else "Courier", font_size)
+    c.setFont(font or ("Courier-Bold" if not answer else "Courier"), font_size)
     for r, line in enumerate(puzzle.grid):
         for col, ch in enumerate(line):
             c.drawCentredString(
@@ -76,10 +106,24 @@ def export_pdfs(
     output_dir: str | Path,
     *,
     prefix: str = "word-search",
+    unicode_font_path: str | Path | None = None,
 ) -> tuple[Path, Path]:
     """Export ordered (database_id, puzzle, topic) items; return two PDF paths."""
     if not items:
         raise ValueError("No puzzles selected for PDF export")
+    unicode_items = [(p, t) for _, p, t in items if t.entries]
+    unicode_font = None
+    if unicode_items:
+        if unicode_font_path is None:
+            raise ValueError(
+                "Unicode PDF export requires unicode_font_path (a TrueType font)"
+            )
+        texts = [
+            text
+            for p, t in unicode_items
+            for text in [t.name, *_labels(t), *(ch for row in p.grid for ch in row)]
+        ]
+        unicode_font = _unicode_font(unicode_font_path, texts)
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     puzzles_path = out / f"{prefix}-puzzles.pdf"
@@ -90,7 +134,15 @@ def export_pdfs(
         c.setFillColor(PRIMARY)
         c.setFont("Helvetica-Bold", 10)
         c.drawCentredString(PAGE_W / 2, 748, "WORD SEARCH")
-        _fit_title(c, topic.name, PAGE_W / 2, 715, 510, 20)
+        _fit_title(
+            c,
+            topic.name,
+            PAGE_W / 2,
+            715,
+            510,
+            20,
+            unicode_font if topic.entries else "Helvetica-Bold",
+        )
         c.setFont("Helvetica", 9.5)
         c.setFillColor(TEXT)
         c.drawCentredString(
@@ -106,27 +158,41 @@ def export_pdfs(
         )
         c.drawCentredString(PAGE_W / 2, 656, "Words may intersect with one another.")
         grid_width = 468
-        _grid(c, puzzle, x=(PAGE_W - grid_width) / 2, top=632, width=grid_width)
+        _grid(
+            c,
+            puzzle,
+            x=(PAGE_W - grid_width) / 2,
+            top=632,
+            width=grid_width,
+            font=unicode_font if topic.entries else None,
+        )
 
         # Word list: fit columns to the printable width and center the block.
-        labels = [word.upper() for word in topic.words]
+        labels = _labels(topic)
         available_width = 468
         column_gap = 14
-        font_name = "Helvetica"
+        font_name = unicode_font if topic.entries else "Helvetica"
 
         layout = None
 
         # Prefer four columns for 20 words, three for 15 words.
         preferred_columns = 4 if len(labels) > 15 else 3
 
-        for columns in range(preferred_columns, 1, -1):
+        for columns in (
+            range(preferred_columns, 1, -1) if not topic.entries else (4, 3, 2)
+        ):
             rows = (len(labels) + columns - 1) // columns
+            row_step = (8 if rows > 6 else 13) if topic.entries else 13
 
             # Keep the word list above the footer.
-            if 128 - (rows - 1) * 13 < 52:
+            if 128 - (rows - 1) * row_step < 52:
                 continue
 
-            for font_size in (10, 9.5, 9, 8.5, 8, 7.5, 7):
+            for font_size in (
+                (7, 6.5, 6)
+                if topic.entries and rows > 6
+                else (10, 9.5, 9, 8.5, 8, 7.5, 7)
+            ):
                 groups = [
                     labels[col * rows : (col + 1) * rows] for col in range(columns)
                 ]
@@ -158,7 +224,7 @@ def export_pdfs(
         x = (PAGE_W - total_width) / 2
         for group, column_width in zip(groups, widths):
             for row, label in enumerate(group):
-                c.drawString(x, 128 - row * 13, label)
+                c.drawString(x, 128 - row * row_step, label)
             x += column_width + column_gap
 
         c.setFont("Helvetica", 8)
@@ -180,8 +246,24 @@ def export_pdfs(
             s.setFillColor(TEXT)
             s.setFont("Helvetica-Bold", 10)
             s.drawCentredString(center_x, top, f"PUZZLE {base + local + 1:03d}")
-            _fit_title(s, topic.name, center_x, top - 16, 258, 9)
-            _grid(s, puzzle, x=center_x - 125, top=top - 27, width=250, answer=True)
+            _fit_title(
+                s,
+                topic.name,
+                center_x,
+                top - 16,
+                258,
+                9,
+                unicode_font if topic.entries else "Helvetica-Bold",
+            )
+            _grid(
+                s,
+                puzzle,
+                x=center_x - 125,
+                top=top - 27,
+                width=250,
+                answer=True,
+                font=unicode_font if topic.entries else None,
+            )
         s.showPage()
     s.save()
     return puzzles_path, solutions_path

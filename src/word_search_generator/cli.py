@@ -1,4 +1,4 @@
-"""Phase 1 preview CLI (does not persist or export)."""
+"""Word search generation, persistence and PDF export CLI."""
 
 import argparse
 
@@ -29,9 +29,21 @@ def main() -> None:
         "--pdf-dir",
         help="Export puzzle and solution PDFs from saved records",
     )
+    parser.add_argument(
+        "--alphabet", choices=("ascii", "latin-unicode"), default="ascii"
+    )
+    parser.add_argument("--unicode-font", help="TrueType font for Unicode PDF export")
     args = parser.parse_args()
+    if args.alphabet == "latin-unicode" and args.pdf_dir:
+        if not args.db:
+            parser.error("Unicode PDF export requires --db")
+        if not args.unicode_font:
+            parser.error("Unicode PDF export requires --unicode-font")
     topics = parse_input(
-        args.input, grid_size=args.size, words_per_topic=args.words_per_topic
+        args.input,
+        grid_size=args.size,
+        words_per_topic=args.words_per_topic,
+        alphabet=args.alphabet,
     )
 
     generated = []
@@ -45,6 +57,7 @@ def main() -> None:
                 seed=args.seed + index * 100000,
                 min_quality=args.min_quality,
                 candidates=args.candidates,
+                alphabet=args.alphabet,
             )
         except RuntimeError as exc:
             failed.append((topic.name, str(exc)))
@@ -76,6 +89,7 @@ def main() -> None:
                     conn,
                     generated,
                     min_quality=args.min_quality,
+                    alphabet=args.alphabet,
                 )
 
                 pdf_items = (
@@ -91,7 +105,9 @@ def main() -> None:
                 status = "saved" if inserted else "already exists"
                 print(f"{topic.name}: puzzle #{puzzle_id} ({status})")
             if args.pdf_dir:
-                paths = export_pdfs(pdf_items, args.pdf_dir)
+                paths = export_pdfs(
+                    pdf_items, args.pdf_dir, unicode_font_path=args.unicode_font
+                )
                 print("PDF exports:", *paths, sep="\n  ")
         else:
             print("[PREVIEW ONLY: use --db to save; PDF is not implemented yet]")
