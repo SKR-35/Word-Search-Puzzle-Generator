@@ -4,6 +4,7 @@ import random
 import string
 from dataclasses import dataclass
 
+from .normalization import is_valid_grid_text
 from .parser import Topic, normalize
 
 DIRECTIONS = ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, -1), (1, -1), (-1, 1))
@@ -41,19 +42,34 @@ def occurrences(grid: tuple[str, ...], word: str) -> list[tuple[int, int, int, i
 
 
 def generate(
-    topic: Topic, *, size: int = 20, seed: int = 42, attempts: int = 200
+    topic: Topic,
+    *,
+    size: int = 20,
+    seed: int = 42,
+    attempts: int = 200,
+    alphabet: str = "ascii",
 ) -> Puzzle:
     """Generate a valid puzzle; quality acceptance is intentionally Phase 2."""
     if size < 5 or attempts < 1:
         raise ValueError("Invalid size or attempts")
-    words = [normalize(w) for w in topic.words]
-    if (
-        len(words) not in (15, 20)
-        or len(set(words)) != len(words)
-        or any(not w.isascii() or not w.isalpha() or len(w) > size for w in words)
-    ):
+    if alphabet not in {"ascii", "latin-unicode"}:
+        raise ValueError(f"Unsupported alphabet: {alphabet!r}")
+    if alphabet == "latin-unicode":
+        # Unicode inputs are already normalized by the parser.
+        words = list(topic.words)
+        valid = all(
+            is_valid_grid_text(w) and w == w.upper() and 3 <= len(w) <= size
+            for w in words
+        )
+        filler = "".join(sorted(set(string.ascii_uppercase).union(*words)))
+    else:
+        words = [normalize(w) for w in topic.words]
+        valid = all(w.isascii() and w.isalpha() and len(w) <= size for w in words)
+        filler = string.ascii_uppercase
+    if len(words) not in (15, 20) or len(set(words)) != len(words) or not valid:
         raise ValueError(
-            "Topic must contain 15 or 20 distinct A-Z words fitting the grid"
+            "Topic must contain 15 or 20 distinct "
+            f"{'A-Z' if alphabet == 'ascii' else 'Latin Unicode'} words fitting the grid"
         )
     rng = random.Random(seed)
     for _ in range(attempts):
@@ -89,10 +105,7 @@ def generate(
         if not success:
             continue
         filled = tuple(
-            "".join(
-                ch if ch is not None else rng.choice(string.ascii_uppercase)
-                for ch in row
-            )
+            "".join(ch if ch is not None else rng.choice(filler) for ch in row)
             for row in board
         )
         # Reject accidental extra appearances of any target word.
@@ -109,6 +122,7 @@ def generate_quality(
     min_quality: float = 80,
     candidates: int = 100,
     attempts_per_candidate: int = 20,
+    alphabet: str = "ascii",
 ):
     """Return highest-scoring valid candidate, or fail closed below threshold.
 
@@ -129,6 +143,7 @@ def generate_quality(
                 size=size,
                 seed=seed + i,
                 attempts=attempts_per_candidate,
+                alphabet=alphabet,
             )
         except RuntimeError:
             continue
